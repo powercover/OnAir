@@ -123,13 +123,13 @@ local function BuildMinimap()
         if not OnMinimap() then
             return
         end
-        self:SetScript("OnUpdate", function()
+        self:SetScript("OnUpdate", Utils.Guard("minimap button", function()
             local mx, my = Minimap:GetCenter()
             local cx, cy = GetCursorPosition()
             local scale = Minimap:GetEffectiveScale()
             OA.db.minimap.angle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
             PlaceMinimap()
-        end)
+        end))
     end)
     mini:SetScript("OnDragStop", function(self)
         self:SetScript("OnUpdate", nil)

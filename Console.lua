@@ -613,14 +613,9 @@ local function BuildMoments()
     mark:SetPoint("LEFT", 200, 0)
     local restart = skin.Button(clockRow, { text = L["Restart clock"], width = 130, click = function() Moments.Restart() end })
     restart:SetPoint("LEFT", mark, "RIGHT", skin.colGap, 0)
-    local acc = 0
-    clockRow:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            clock:SetText(OA.live and Moments.Format(Moments.Elapsed(), true) or "-:--:--")
-            clock:SetTextColor(unpack(OA.live and C.text or C.faint))
-        end
+    Kit.Every(clockRow, 0.25, function()
+        clock:SetText(OA.live and Moments.Format(Moments.Elapsed(), true) or "-:--:--")
+        clock:SetTextColor(unpack(OA.live and C.text or C.faint))
     end)
     P.Note(L["Tip: bind the same key to OnAir > Mark a moment and to OBS's replay buffer (Save replay). One press gives you a clip and a timecode."])
 

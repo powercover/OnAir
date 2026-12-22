@@ -67,11 +67,10 @@ local function FindPetSwitches()
         return
     end
     petSwitchesFound = true
-    local console = C_Console
-    if not (console and console.GetAllCommands) then
+    if type(ConsoleGetAllCommands) ~= "function" then
         return
     end
-    local ok, commands = pcall(console.GetAllCommands)
+    local ok, commands = pcall(ConsoleGetAllCommands)
     if not ok or type(commands) ~= "table" then
         return
     end
@@ -1415,7 +1414,7 @@ local function HookText()
 end
 
 -- A new name came in: what's on screen may hold it already. Runs once per frame at most.
-Hide.Rescrub = Utils.Debouncer(function()
+Hide.Rescrub = Utils.Debouncer(Utils.Guard("new names", function()
     if not OA.live then
         return
     end
@@ -1441,7 +1440,7 @@ Hide.Rescrub = Utils.Debouncer(function()
     if Names.TakeNotesNew() then
         Hide.SweepUI()
     end
-end, 0.05)
+end), 0.05)
 
 ---------------------------------------------------------------------------------------------- tooltips
 

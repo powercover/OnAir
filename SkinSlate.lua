@@ -108,18 +108,11 @@ local function Board(face, api, onRefresh)
     preview:SetPoint("RIGHT", layout, "LEFT", -6, 0)
     Kit.Tooltip(preview, L["Preview"], L["Mask everything like live, to check your screen. No clock, no moments, no Shield."])
 
-    local acc = 0
     local function Tick()
         local state = api.State()
         take:SetText(state == "live" and api.Clock() or Kit.Word(state))
     end
-    board:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            Tick()
-        end
-    end)
+    Kit.Every(board, 0.25, Tick)
     onRefresh(function()
         local state = api.State()
         production:SetText(OA.Names.MeAlias())
@@ -249,14 +242,7 @@ local function Film(face, api, onRefresh)
             s.label:SetTextColor(unpack(color == C.off and C.faint or C.amber))
         end
     end
-    local acc = 0
-    strip:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.5 then
-            acc = 0
-            Paint()
-        end
-    end)
+    Kit.Every(strip, 0.5, Paint)
     onRefresh(Paint)
 end
 
@@ -497,7 +483,7 @@ function skin.Slider(parent, spec, width)
     scale:SetScript("OnMouseDown", function(self)
         if enabled then
             FromCursor()
-            self:SetScript("OnUpdate", FromCursor)
+            self:SetScript("OnUpdate", Utils.Guard("slider", FromCursor))
         end
     end)
     scale:SetScript("OnMouseUp", function(self)
@@ -756,14 +742,9 @@ function skin.Live(parent, width, api, onRefresh)
     go:SetPoint("TOP", 0, -10)
     local preview = skin.Button(action, { text = L["Rehearsal"], width = action:GetWidth() - 20, click = function() OA.TogglePreview() end })
     preview:SetPoint("TOP", go, "BOTTOM", 0, -6)
-    local acc = 0
-    holder:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            if OA.live and not OA.rehearsal then
-                clock:SetText(api.FormatTime(OA.Moments.Elapsed()))
-            end
+    Kit.Every(holder, 0.25, function()
+        if OA.live and not OA.rehearsal then
+            clock:SetText(api.FormatTime(OA.Moments.Elapsed()))
         end
     end)
     onRefresh(function()

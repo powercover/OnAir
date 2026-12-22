@@ -342,17 +342,13 @@ local NAME_SWITCHES = { "UnitNameOwn", "UnitNameFriendlyPlayerName", "UnitNameEn
     "UnitNameFriendlyPetName", "UnitNameFriendlyMinionName", "UnitNameFriendlyGuardianName", "UnitNameNPC",
     "nameplateShowFriendlyPlayers", "nameplateShowFriends", "nameplateShowOnlyNameForFriendlyPlayerUnits", "nameplateShowAll" }
 
-local function AllCommands()
-    return C_Console.GetAllCommands()
-end
-
 local function NameSwitches(report)
     local list, seen = {}, {}
     for _, name in ipairs(NAME_SWITCHES) do
         list[#list + 1] = name
         seen[name] = true
     end
-    local ok, commands = pcall(AllCommands)
+    local ok, commands = pcall(ConsoleGetAllCommands or error)
     if ok and type(commands) == "table" then
         for _, info in ipairs(commands) do
             local name = type(info) == "table" and info.command

@@ -271,6 +271,21 @@ function Kit.SetBorderColor(edges, color)
     end
 end
 
+---------------------------------------------------------------------------------------------- clocks
+
+-- Runs fn every `seconds` while the frame is on screen (clocks, meters). Guarded: an error in it is
+-- reported once, never several times a second.
+function Kit.Every(frame, seconds, fn)
+    local run, acc = Utils.Guard("clock", fn), 0
+    frame:SetScript("OnUpdate", function(_, elapsed)
+        acc = acc + elapsed
+        if acc >= seconds then
+            acc = 0
+            run()
+        end
+    end)
+end
+
 ---------------------------------------------------------------------------------------------- tweens
 
 -- One driver for every animation: tweens run on an OnUpdate that stops when nothing moves.
@@ -331,6 +346,8 @@ local function Drive(_, elapsed)
     end
 end
 
+local GuardedDrive = Utils.Guard("animation", Drive)
+
 -- Moves a value from where it is now to `to`. Same key: the old tween is replaced, so the value
 -- glides on from wherever it got to. `ease` picks the curve, `delay` waits first (staggering).
 function Kit.Tween(key, from, to, duration, apply, ease, delay)
@@ -340,7 +357,7 @@ function Kit.Tween(key, from, to, duration, apply, ease, delay)
     end
     tweens[key] = { from = from, to = to, duration = duration or 0.18, t = 0, apply = apply,
         ease = EASE[ease or "out"] or EASE.out, wait = delay or 0 }
-    driver:SetScript("OnUpdate", Drive)
+    driver:SetScript("OnUpdate", GuardedDrive)
 end
 
 -- Drops a running tween: the next one on this key starts from its own start, not mid-way.
@@ -665,7 +682,7 @@ function Kit.Slider(parent, width, label, min, max, step, get, set, format)
             return
         end
         FromCursor()
-        self:SetScript("OnUpdate", FromCursor)
+        self:SetScript("OnUpdate", Utils.Guard("slider", FromCursor))
     end)
     track:SetScript("OnMouseUp", function(self)
         self:SetScript("OnUpdate", nil)

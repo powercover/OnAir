@@ -168,34 +168,87 @@ local function DecideBN(_, msg, author, ...)
 end
 
 -- The sender a message shows is the alias, so the game remembers the alias as who to reply to
--- (R, a click on the name, a whisper tab). When the chat box opens with an alias as its target,
--- the real one is put back: the whisper reaches them, and the header (scrubbed) still reads the
--- alias on screen.
-local fixing = false
+-- (R, /r, Tab, a click on the name, a whisper tab). Each time the chat box works out its header
+-- with an alias as its target, the real one is put back: the whisper reaches them, and the header
+-- still reads the alias on screen.
 
-local function FixTarget(editBox)
-    if fixing or not editBox or not editBox.GetAttribute then
+-- Who a name stands for. Off the air an alias like "Runner" could be a real player's own name, so
+-- then only one no player can have counts (old lines with aliases are still in the chat).
+local NO_PLAYER = Utils.IS_FOREVER and "%d" or "[%s%d]"
+
+local function Whom(name)
+    local real = Names.RealOf(name)
+    if real and (OA.live or name:find(NO_PLAYER)) then
+        return real
+    end
+    return nil
+end
+
+-- In dungeons, raids and matches the game blocks chat sent by addons: the box is left alone then.
+local function ChatLocked()
+    local locked = C_ChatInfo and C_ChatInfo.InChatMessagingLockdown
+    return locked ~= nil and locked() ~= false
+end
+
+local function FixTarget(box)
+    if ChatLocked() then
         return
     end
-    -- During encounters the game blocks chat sent by addons: leave the box alone then.
-    if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
-        return
-    end
-    local target = editBox:GetAttribute("tellTarget")
+    local target = box:GetAttribute("tellTarget")
     if type(target) ~= "string" or IsSecret(target) then
         return
     end
-    local real = Names.RealOf(target)
+    local real = Whom(target)
     if not real or real == target then
         return
     end
-    fixing = true
-    editBox:SetAttribute("tellTarget", real)
-    local update = (ChatFrameUtil and ChatFrameUtil.UpdateHeader) or ChatEdit_UpdateHeader
-    if type(update) == "function" then
-        pcall(update, editBox)
+    box:SetAttribute("tellTarget", real)
+end
+
+local function OnHeader(box)
+    FixTarget(box)
+    -- "Tell <name>:" is the chat's own text: masked with the chat switch, also with Interface text off.
+    local header = Live() and box.header
+    local text = header and header:GetText()
+    if type(text) == "string" and not IsSecret(text) then
+        local out = Names.Scrub(text)
+        if out ~= text then
+            header:SetText(out)
+        end
     end
-    fixing = false
+end
+
+-- A click on a name types "/w <name> " in the box, and the game reads its first word as the player:
+-- "Boom Mic" would be a whisper to "Boom" that says "Mic". The box gets the player instead.
+local function OnSendTell(name)
+    if type(name) ~= "string" or IsSecret(name) or ChatLocked() then
+        return
+    end
+    local real = Whom(name)
+    local box = real and ChatFrameUtil.GetActiveWindow and ChatFrameUtil.GetActiveWindow()
+    if not box or not box.UpdateHeader then
+        return
+    end
+    box.setText = 0 -- the game's typed text, still waiting for the next frame
+    box:SetText("")
+    box:SetAttribute("chatType", real:find("^|K") and "BN_WHISPER" or "WHISPER")
+    box:SetAttribute("tellTarget", real)
+    box:UpdateHeader()
+end
+
+-- Every chat window's box, once; the game makes more windows for whisper tabs.
+local boxes = setmetatable({}, { __mode = "k" })
+local GuardedHeader = Utils.Guard("whisper target", OnHeader)
+
+local function HookBoxes()
+    for _, name in ipairs(CHAT_FRAMES or {}) do
+        local frame = _G[name]
+        local box = frame and frame.editBox
+        if box and not boxes[box] and type(box.UpdateHeader) == "function" then
+            boxes[box] = true
+            hooksecurefunc(box, "UpdateHeader", GuardedHeader)
+        end
+    end
 end
 
 -- The right-click menu on a sender's name carries the alias: Whisper, Invite and the rest are
@@ -206,7 +259,11 @@ local function FixMenu(_, _, contextData)
     if type(contextData) ~= "table" then
         return
     end
-    local real = Names.RealOf(contextData.name)
+    local name = contextData.name
+    if type(name) ~= "string" or IsSecret(name) then
+        return
+    end
+    local real = Whom(name)
     if not real or real:find("^|K") then
         return
     end
@@ -282,12 +339,12 @@ function Chat.Start()
     for _, event in ipairs(BN_EVENTS) do
         AddFilter("CHAT_MSG_" .. event, bnFilter)
     end
-    local fixTarget = Utils.Guard("whisper target", FixTarget)
-    if ChatFrameUtil and type(ChatFrameUtil.UpdateHeader) == "function" then
-        hooksecurefunc(ChatFrameUtil, "UpdateHeader", fixTarget)
+    HookBoxes()
+    if type(FCF_OpenTemporaryWindow) == "function" then
+        hooksecurefunc("FCF_OpenTemporaryWindow", Utils.Guard("whisper tab", HookBoxes))
     end
-    if type(ChatEdit_UpdateHeader) == "function" then
-        hooksecurefunc("ChatEdit_UpdateHeader", fixTarget)
+    if ChatFrameUtil and type(ChatFrameUtil.SendTell) == "function" then
+        hooksecurefunc(ChatFrameUtil, "SendTell", Utils.Guard("name click", OnSendTell))
     end
     if Menu and Menu.ModifyMenu then
         local fixMenu = Utils.Guard("name menu", FixMenu)

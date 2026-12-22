@@ -5,6 +5,9 @@ Runs as Retail and as WoW Forever.
 
 python tests/kit/ui_smoke.py
 """
+import concurrent.futures
+import contextlib
+import io
 import os
 import re
 import sys
@@ -279,7 +282,88 @@ local menus = {}
 Menu = { ModifyMenu = function(tag, fn) menus[tag] = fn end }
 MENUS_MOCK = menus
 local filters = {}
-ChatFrameUtil = { AddMessageEventFilter = function(e, fn) filters[e] = fn end, UpdateHeader = noop }
+ChatFrameUtil = { AddMessageEventFilter = function(e, fn) filters[e] = fn end }
+-- The chat box, as the game builds it (Blizzard_ChatFrameBase: ChatFrameEditBox, ChatFrameUtil): its
+-- methods are copied onto each box, and the old global name is a loose copy the game never calls.
+CHAT_WHISPER_SEND, CHAT_BN_WHISPER_SEND = "Tell %s: ", "To %s: "
+local ChatBox = {}
+function ChatBox:GetChatType() return self:GetAttribute("chatType") end
+function ChatBox:SetChatType(t) self:SetAttribute("chatType", t) end
+function ChatBox:GetTellTarget() return self:GetAttribute("tellTarget") end
+function ChatBox:SetTellTarget(t) self:SetAttribute("tellTarget", t) end
+function ChatBox:UpdateHeader()
+  local kind, target = self:GetChatType(), self:GetTellTarget()
+  if kind == "WHISPER" or kind == "BN_WHISPER" then
+    if not target then return end
+    self.header:SetFormattedText(kind == "WHISPER" and CHAT_WHISPER_SEND or CHAT_BN_WHISPER_SEND, target)
+  else
+    self.header:SetText("Say: ")
+  end
+end
+-- "/w Name text": words come off the end until one is left (Forever: a first name and a surname).
+local TARGET = TOC < 20000 and "[%s-](%S+)%s" or "%s"
+function ChatBox:ParseText()
+  local text = self:GetText() or ""
+  local command, msg = text:match("^(/%S+)%s+(.*)$")
+  if command == "/w" then
+    local target = msg
+    if not target:find(TARGET) then return end
+    while target:find(TARGET) do target = target:match("(.+)%s+[^%s]*") end
+    self:SetTellTarget(target); self:SetChatType("WHISPER")
+    self:SetText(msg:sub(#target + 2)); self:UpdateHeader()
+  elseif command == "/r" and LAST_TELL then
+    self:SetChatType(LAST_TELL[2]); self:SetTellTarget(LAST_TELL[1]); self:SetText(msg); self:UpdateHeader()
+  end
+end
+function ChatBox:OnUpdate()
+  if self.setText == 1 then self:SetText(self.text); self.setText = 0; self:ParseText() end
+end
+CHAT_FRAMES = {}
+local function ChatWindow(name)
+  local frame = _G[name] or NewObject("ScrollingMessageFrame", name)
+  local box = NewObject("EditBox", name .. "EditBox", frame)
+  for key, fn in pairs(ChatBox) do box[key] = fn end
+  box.header, box.chatFrame, frame.editBox = NewObject("FontString", nil, box), frame, box
+  box:SetChatType("SAY")
+  table.insert(CHAT_FRAMES, name)
+  return frame
+end
+ChatWindow("ChatFrame1")
+ChatEdit_UpdateHeader = ChatBox.UpdateHeader
+ACTIVE_BOX = nil
+function ChatFrameUtil.GetActiveWindow() return ACTIVE_BOX end
+function ChatFrameUtil.OpenChat(text, frame)
+  local box = (frame or ChatFrame1).editBox
+  ACTIVE_BOX = box; box:UpdateHeader()
+  if text then box.text, box.setText = text, 1 end
+  box:UpdateHeader()
+end
+function ChatFrameUtil.SendTell(name, frame)
+  local box, text = (frame or ChatFrame1).editBox, "/w " .. name .. " "
+  if box ~= ACTIVE_BOX then ChatFrameUtil.OpenChat(text, frame) else box:SetText(text) end
+  box:ParseText()
+end
+function ChatFrameUtil.SendBNetTell(name)
+  local box = ChatFrame1.editBox
+  box:SetTellTarget(name); box:SetChatType("BN_WHISPER")
+  if box ~= ACTIVE_BOX then ChatFrameUtil.OpenChat("") else box:UpdateHeader() end
+end
+function ChatFrameUtil.SetLastTellTarget(target, kind) LAST_TELL = { target, kind } end
+function ChatFrameUtil.ReplyTell()
+  local box = ChatFrame1.editBox
+  box:SetChatType(LAST_TELL[2]); box:SetTellTarget(LAST_TELL[1]); box:UpdateHeader()
+  if box ~= ACTIVE_BOX then ChatFrameUtil.OpenChat("") end
+end
+function FCF_OpenTemporaryWindow(kind, target)
+  local frame = ChatWindow("ChatFrame" .. (#CHAT_FRAMES + 10))
+  frame.editBox:SetChatType(kind); frame.editBox:SetTellTarget(target)
+  return frame
+end
+-- Every console command the game has: a global function (there is no C_Console).
+function ConsoleGetAllCommands()
+  return { { command = "UnitNameFriendlyPetName" }, { command = "UnitNameFriendlyCompanionName" }, { command = "UnitNameFocused" },
+    { command = "cameraFov" } }
+end
 FILTERS = filters
 TooltipDataProcessor = { AllTypes = "ALL", _calls = {}, AddTooltipPostCall = function(t, fn) TooltipDataProcessor._calls[t] = fn end }
 Constants = { CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = " " } }
@@ -382,9 +466,10 @@ local f = FILTERS["CHAT_MSG_WHISPER"]
 local _, msg, author = f(ChatFrame1, "CHAT_MSG_WHISPER", "hi from |Hplayer:Bob-Kazzak:1|h[Bob]|h", "Bob-Kazzak", "", "", "", "", 0, 0, "", 0, 1, "guid")
 RESULT_CHAT = author .. " | " .. msg
 local ok2 = FILTERS["CHAT_MSG_BN_WHISPER"](ChatFrame1, "CHAT_MSG_BN_WHISPER", "yo", "|Kp7|k", "", "", "", "", 0, 0, "", 0, 1, "", 7)
-local box = CreateFrame("EditBox"); box:SetAttribute("tellTarget", author)
-ChatFrameUtil.UpdateHeader(box)
-RESULT_TELL = box:GetAttribute("tellTarget")
+ChatFrameUtil.SetLastTellTarget(author, "WHISPER") -- as the game does with each whisper it shows
+ChatFrameUtil.ReplyTell()
+RESULT_TELL = ChatFrame1.editBox:GetTellTarget()
+ACTIVE_BOX = nil
 local ctx = { name = author, chatTarget = author }
 MENUS_MOCK["MENU_UNIT_FRIEND"](nil, nil, ctx)
 RESULT_MENU = tostring(ctx.name) .. "/" .. tostring(ctx.server)
@@ -1522,6 +1607,98 @@ do
     tostring(noStale), tostring(gameBack), tostring(hiddenUnknown), tostring(back), reads, blocked)
 end
 
+-- A whisper written while live goes to the real player, however the chat box got the alias (R, /r, a
+-- click on the name, a whisper tab), and the box shows only the alias.
+do
+  local where = OA.db.where
+  local box = ChatFrame1.editBox
+  local function Full(first) return OA.Utils.IS_FOREVER and (first .. " Smith") or (first .. "-Kazzak") end
+  OA.GoLive(); run(0.1)
+  -- Two players: one with an alias of several words, one with an alias of a single word.
+  OA.db.custom[Full("Quinby")], OA.db.custom[Full("Zara")] = "Boom Mic", "Runner"
+  OA.NamesChanged(false); run(0.05)
+  local function Player(first) return { real = Full(first), alias = OA.Names.AddFull(Full(first), "other").alias, first = first } end
+  local many, one = Player("Quinby"), Player("Zara")
+  local found = many.alias == "Boom Mic" and one.alias == "Runner"
+  local function Is(who, kind)
+    local head = box.header:GetText() or ""
+    return box:GetTellTarget() == who.real and box:GetChatType() == (kind or "WHISPER") and (box:GetText() or "") == ""
+      and head:find(who.first, 1, true) == nil and head:find(who.alias, 1, true) ~= nil
+  end
+  local function Close() ACTIVE_BOX = nil; box:SetText(""); box:SetChatType("SAY"); box:SetTellTarget(nil) end
+  local reply, slash, click, clickOpen = true, true, true, true
+  for _, who in ipairs({ many, one }) do
+    ChatFrameUtil.SetLastTellTarget(who.alias, "WHISPER")
+    Close(); ChatFrameUtil.ReplyTell(); box:OnUpdate()
+    reply = reply and Is(who)
+    Close(); ChatFrameUtil.OpenChat(""); box:OnUpdate(); box:SetText("/r "); box:ParseText()
+    slash = slash and Is(who)
+    Close(); ChatFrameUtil.SendTell(who.alias); box:OnUpdate()
+    click = click and Is(who)
+    ChatFrameUtil.OpenChat(""); box:OnUpdate(); ChatFrameUtil.SendTell(who.alias); box:OnUpdate()
+    clickOpen = clickOpen and Is(who)
+  end
+  -- A Battle.net friend's whisper; a player nobody knows, typed by hand; a whisper tab made later.
+  local friend = OA.Collect.BNetAccount(7)
+  Close(); ChatFrameUtil.SendBNetTell(friend); box:OnUpdate()
+  local bnet = box:GetTellTarget() == "|Kp7|k" and box:GetChatType() == "BN_WHISPER" and box.header:GetText():find("|K", 1, true) == nil
+  local typed = OA.Utils.IS_FOREVER and "Nobody Known" or "Nobody"
+  Close(); box:SetText("/w " .. typed .. " "); box:ParseText()
+  local stranger = box:GetTellTarget() == typed
+  local tab = FCF_OpenTemporaryWindow("WHISPER", many.alias)
+  tab.editBox:UpdateHeader()
+  local inTab = tab.editBox:GetTellTarget() == many.real
+  -- Interface text off: the header is the chat's own, so it still reads the alias.
+  where.interface = false
+  OA.NamesChanged(false); run(0.05)
+  Close(); ChatFrameUtil.SendTell(many.alias); box:OnUpdate()
+  local headerAlone = Is(many)
+  where.interface = true
+  OA.NamesChanged(false); run(0.05)
+  -- Where the game blocks chat sent by addons: the box is left as the game made it.
+  CHAT_LOCKDOWN = true
+  Close(); ChatFrameUtil.SetLastTellTarget(one.alias, "WHISPER"); ChatFrameUtil.ReplyTell(); box:OnUpdate()
+  local left = box:GetTellTarget() == one.alias
+  CHAT_LOCKDOWN = false
+  -- Off the air: a one-word alias could be somebody's real name, so it's never sent to another player.
+  -- One that nobody can have (old lines are still in the chat) still reaches its player.
+  OA.EndLive()
+  Close(); ChatFrameUtil.ReplyTell(); box:OnUpdate()
+  local ctx = { name = one.alias }
+  MENUS_MOCK["MENU_UNIT_FRIEND"](nil, nil, ctx)
+  local offAir = box:GetTellTarget() == one.alias and ctx.name == one.alias
+  Close(); ChatFrameUtil.SetLastTellTarget(many.alias, "WHISPER"); ChatFrameUtil.ReplyTell(); box:OnUpdate()
+  local old = box:GetTellTarget() == ((many.alias:find("%d") or not OA.Utils.IS_FOREVER) and many.real or many.alias)
+  Close(); LAST_TELL = nil
+  OA.db.custom[Full("Quinby")], OA.db.custom[Full("Zara")] = nil, nil
+  OA.NamesChanged(false)
+  WHISPER_OK = found and reply and slash and click and clickOpen and bnet and stranger and inTab and headerAlone and left and offAir and old
+  WHISPER_DBG = string.format("found=%s reply=%s slash=%s click=%s clickOpen=%s bnet=%s stranger=%s inTab=%s headerAlone=%s left=%s offAir=%s old=%s",
+    tostring(found), tostring(reply), tostring(slash), tostring(click), tostring(clickOpen), tostring(bnet), tostring(stranger),
+    tostring(inTab), tostring(headerAlone), tostring(left), tostring(offAir), tostring(old))
+end
+
+-- The game's own list of name switches: a pet switch OnAir doesn't know by name goes off too, and
+-- comes back; others stay. And an error in something that runs all the time is told once.
+do
+  local cvar = "UnitNameFriendlyCompanionName"
+  OA.GoLive(); run(0.1)
+  local off = C_CVar.GetCVar(cvar) == "0" and C_CVar.GetCVar("UnitNameFocused") == "1"
+  OA.EndLive()
+  local on = C_CVar.GetCVar(cvar) == "1"
+  local told, listed = #GUARDED, #OA.Utils.errors
+  local f, calls = CreateFrame("Frame"), 0
+  OA.Kit.Every(f, 0.1, function() calls = calls + 1; error("broken clock") end)
+  OA.Kit.Tween(f, 0, 1, 0.5, function() error("broken tween") end)
+  run(2)
+  local once = calls > 5 and #GUARDED == told + 2
+  f:SetScript("OnUpdate", nil)
+  for i = #GUARDED, told + 1, -1 do GUARDED[i] = nil end
+  for i = #OA.Utils.errors, listed + 1, -1 do OA.Utils.errors[i] = nil end
+  QUIET_OK = off and on and once
+  QUIET_DBG = string.format("off=%s on=%s once=%s", tostring(off), tostring(on), tostring(once))
+end
+
 -- A guild's name with "Guild names" off, through the whole addon: whole, also with a player's name
 -- in it, in Retail and Forever. /onair check doesn't call it a leak. On again: its alias again.
 do
@@ -1822,7 +1999,7 @@ def run(toc, look="viewfinder"):
                               "SNAP_FREE", "DONE_OK", "SNAP_RIGHT_CENTER", "SNAP_PIECE",
                               "SNAP_SHIFT", "LAYOUT_ANIM", "ORBIT_CLICKS", "ORBIT_STOPS",
                               "SNAP_MODES", "LIVE_DRAG", "FIRST_EDIT", "PANELS_OPENED",
-                              "PANEL_CLOSES", "LOCK_OK", "SKIN_SWITCH", "METER_SWEEP", "UNDO_OK", "LEARNED_GUARD", "EUI_RAID_NAMES", "EUI_RAID_DBG", "LFG_SECRET_OK", "EUI_INTERRUPT_OK", "EUI_INTERRUPT_DBG", "MINIMAP_OK", "MINIMAP_DBG", "CAMERA_ZOOM_OK", "CAMERA_ZOOM_DBG", "CHAPTER_NOTE_OK", "CHAPTER_NOTE_DBG", "EUI_METER_LIST_OK", "EUI_METER_LIST_DBG", "FIXED_ALONE_OK", "FIXED_ALONE_DBG", "GUILD_WINDOW_OK", "GUILD_WINDOW_DBG", "GUILD_MOTD_OK", "GUILD_MOTD_DBG", "GUILD_MOTD_SAFE_OK", "GUILD_MOTD_SAFE_DBG", "GUILD_WHOLE_OK", "GUILD_WHOLE_DBG", "CLUB_SECRET_OK", "LFG_OK", "CHECK_OK", "ALLY_OK", "LATE_OK", "TAG_OK", "CAST_OK", "AUDIT_OK", "AUDIT_DBG", "NOTES_OK", "METER_ALIAS_OK", "PERF_OK", "PERF_DBG", "REVIEW_OK", "REVIEW_DBG", "PET_OK", "PET_DBG", "METER_DBG", "OVERHEAD_OK", "OVERHEAD_DBG", "BLANK_PAGE_OK", "STREAM_LEFT")}
+                              "PANEL_CLOSES", "LOCK_OK", "SKIN_SWITCH", "METER_SWEEP", "UNDO_OK", "LEARNED_GUARD", "EUI_RAID_NAMES", "EUI_RAID_DBG", "LFG_SECRET_OK", "EUI_INTERRUPT_OK", "EUI_INTERRUPT_DBG", "MINIMAP_OK", "MINIMAP_DBG", "CAMERA_ZOOM_OK", "CAMERA_ZOOM_DBG", "CHAPTER_NOTE_OK", "CHAPTER_NOTE_DBG", "EUI_METER_LIST_OK", "EUI_METER_LIST_DBG", "FIXED_ALONE_OK", "FIXED_ALONE_DBG", "GUILD_WINDOW_OK", "GUILD_WINDOW_DBG", "GUILD_MOTD_OK", "GUILD_MOTD_DBG", "GUILD_MOTD_SAFE_OK", "GUILD_MOTD_SAFE_DBG", "WHISPER_OK", "WHISPER_DBG", "QUIET_OK", "QUIET_DBG", "GUILD_WHOLE_OK", "GUILD_WHOLE_DBG", "CLUB_SECRET_OK", "LFG_OK", "CHECK_OK", "ALLY_OK", "LATE_OK", "TAG_OK", "CAST_OK", "AUDIT_OK", "AUDIT_DBG", "NOTES_OK", "METER_ALIAS_OK", "PERF_OK", "PERF_DBG", "REVIEW_OK", "REVIEW_DBG", "PET_OK", "PET_DBG", "METER_DBG", "OVERHEAD_OK", "OVERHEAD_DBG", "BLANK_PAGE_OK", "STREAM_LEFT")}
 
 
 # One login (or /reload) with the blank name font: what the game's name fonts hold after OnAir's
@@ -1908,112 +2085,145 @@ def blank_checks(toc):
     ]
 
 
-if __name__ == "__main__":
+LOOKS = [("Retail", 120100, "viewfinder"), ("Forever", 16001, "viewfinder"), ("Retail / mixer", 120100, "mixer"),
+         ("Retail / slate", 120100, "slate"), ("Retail / studio", 120100, "studio")]
+
+
+def check_look(label, toc, look):
+    """One look's whole run: prints what it found, returns how many checks failed."""
     failures = 0
-    for label, toc, look in (("Retail", 120100, "viewfinder"), ("Forever", 16001, "viewfinder"),
-                             ("Retail / mixer", 120100, "mixer"), ("Retail / slate", 120100, "slate"),
-                             ("Retail / studio", 120100, "studio")):
-        try:
-            results = run(toc, look)
-            print(label)
-            for k, v in results.items():
-                print(f"  {k}: {v!r}")
-            motd_ok = results["GUILD_MOTD_OK"]
-            print(f"  {'ok  ' if motd_ok else 'FAIL'} the guild's message of the day: hidden everywhere the game shows it, a switch of its own " + str(results["GUILD_MOTD_DBG"]))
-            failures += 0 if motd_ok else 1
-            safe_ok = results["GUILD_MOTD_SAFE_OK"]
-            print(f"  {'ok  ' if safe_ok else 'FAIL'} the message of the day where the game keeps it from addons: never asked for there, still hidden " + str(results["GUILD_MOTD_SAFE_DBG"]))
-            failures += 0 if safe_ok else 1
-            whole_ok = results["GUILD_WHOLE_OK"]
-            print(f"  {'ok  ' if whole_ok else 'FAIL'} a guild's name with its switch off stays whole, and isn't called a leak " + str(results["GUILD_WHOLE_DBG"]))
-            failures += 0 if whole_ok else 1
-            if label.startswith("Retail"):
-                checks = [
-                    ("Bob" not in results["RESULT_TEXT"] and "Stranger" not in results["RESULT_TEXT"]
-                     and "|K" not in results["RESULT_TEXT"], "text hook scrubbed"),
-                    (results["RESULT_BUTTON"] != "Carl", "button text scrubbed"),
-                    (not results["RESULT_CHAT"].startswith("Bob") and "[Bob]" not in results["RESULT_CHAT"], "chat scrubbed"),
-                    (results["RESULT_TELL"] == "Bob-Kazzak", "reply goes to the real player"),
-                    (results["RESULT_MENU"] == "Bob/Kazzak", "menu points at the real player"),
-                    ("Innkeeper" in results["STREAM_LINES"] and "Bob" not in results["STREAM_LINES"]
-                     and "secret plan" not in results["STREAM_LINES"] and "Cloth" in results["STREAM_LINES"],
-                     "stream chat: NPC talk and loot, names aliased, party chat left out"),
-                    (all(k in results["MOMENTS"] for k in ("pull:", "kill:", "key:", "keyEnd:", "achievement:", "level:",
-                                                           "death:", "loot:", "mark:")) and "Grey Rock" not in results["MOMENTS"]
-                     and "Bob" not in results["MOMENTS"], "moments: every kind marked, grey loot skipped, names aliased"),
-                    (results["CHAPTERS"].startswith("00:00 "), "chapters start at 00:00"),
-                    (results["CHAPTER_NOTE_OK"], "chapters: a moment under 10 seconds after the one before is left out and named in a wrapping note, apart from the copied text " + str(results["CHAPTER_NOTE_DBG"])),
-                    (results["SHIELD_HELD"] is True and results["SHIELD_FRIEND"] is not True, "stranger whisper held, friend's through"),
-                    (results["SHIELD_DECLINED"] == 2, "stranger invite and duel declined"),
-                    (results["SHIELD_REPLY"] == "Sniper-Kazzak", "auto-reply sent to the stranger"),
-                    ("Stormwind" not in results["ZONE_TEXT"] and "Trade District" not in results["ZONE_TEXT"], "zone names hidden"),
-                    (results["HELD_BEFORE_END"] == 1 and results["HELD_AFTER_END"] == 0, "held whispers shown after the broadcast"),
-                    ("Bob" not in results["PREVIEW_TEXT"], "preview masks names"),
-                    (results["NPC_GENERIC"] == "Enemy" and results["NPC_AFTER_RESET"] == "Enemy", "NPC generic label sticks"),
-                    (results["NPC_BOSS"] == "Boss", "bosses read Boss"),
-                    (results["NPC_HIDDEN_ALPHA"] == 0 and results["NPC_CVAR"] == "0", "NPC names hidden (plates and overhead)"),
-                    (results["DECK_UI_HIDDEN"] and results["DECK_STAYS"], "Deck stays with the UI hidden"),
-                    (results["LAYOUT_ON"], "edit layout runs"),
-                    (results["SNAP_CENTER"], "snaps to the center line"),
-                    (results["SNAP_GRID"], "snaps an edge to a grid line"),
-                    (results["SNAP_FREE"], "off the lines: 4 px steps"),
-                    (results["DONE_OK"], "Done leaves edit layout (also during a preview)"),
-                    (results["SNAP_RIGHT_CENTER"], "a right side snaps onto the center line"),
-                    (results["SNAP_PIECE"], "a middle snaps onto another piece's side"),
-                    (results["SNAP_SHIFT"], "Shift drops freely"),
-                    (results["LAYOUT_ANIM"], "edit layout animates in and out"),
-                    (results["ORBIT_CLICKS"], "orbit: left / right / again / middle on the Deck"),
-                    (results["ORBIT_STOPS"], "orbit stops on movement and the mouse (when set)"),
-                    (results["FIRST_EDIT"], "the first edit layout stays on (snaps, locks the Deck)"),
-                    (results["PANELS_OPENED"] == 5 and results["PANEL_CLOSES"], "Deck quick panels open on hover (5) and close"),
-                    (results["LOCK_OK"], "Lock positions stops dragging"),
-                    (results["SNAP_MODES"], "snapping modes: Guides skips the grid, Free skips all"),
-                    (results["LIVE_DRAG"], "Deck sticks to a guide while dragged; its buttons are locked"),
-                    (results["METER_SWEEP"], "meter rows named before going live get masked, and restored after"),
-                    (results["LEARNED_GUARD"], "any frame that showed a name hides it while it's secret (other addons' raid frames)"),
-                    (results["EUI_RAID_NAMES"], "EllesmereUI raid frames: a secret name slot is hidden from its first text, health stays " + str(results["EUI_RAID_DBG"])),
-                    (results["LFG_SECRET_OK"], "a group finder listing with a secret member count reads without an error (Mythic+ key)"),
-                    (results["CLUB_SECRET_OK"], "a community list the game keeps secret (combat) reads as nothing, without an error"),
-                    (results["EUI_INTERRUPT_OK"], "EllesmereUI nameplate kick: a secret interrupter reads only 'Interrupted', a readable one its alias " + str(results["EUI_INTERRUPT_DBG"])),
-                    (results["MINIMAP_OK"], "Shield hides the minimap as a frame (its blips too), shows it after only if it was shown " + str(results["MINIMAP_DBG"])),
-                    (results["CAMERA_ZOOM_OK"], "zoom speed is yours: kept across presets, on with the camera off, gone after Back to game defaults; another setting turns the camera on " + str(results["CAMERA_ZOOM_DBG"])),
-                    (results["METER_ALIAS_OK"], "meter rows in combat: your row and remembered players read as their alias"),
-                    (results["GUILD_WINDOW_OK"], "the guild window's messages: a switch of their own, apart from the names " + str(results["GUILD_WINDOW_DBG"])),
-                    (results["FIXED_ALONE_OK"], "fixed aliases with every group off: one friend and one player masked, nobody else; the page says what to type " + str(results["FIXED_ALONE_DBG"])),
-                    (results["EUI_METER_LIST_OK"], "EllesmereUI meter rows from its own row list: names masked in combat whatever the layout, your row and a remembered player as their alias " + str(results["EUI_METER_LIST_DBG"])),
-                    (results["OVERHEAD_OK"], "names above heads: name-only plates while live, off in instances, your settings back after"),
-                    (results["BLANK_PAGE_OK"], "blank name font: the Hide page says where it stands; switching it in a session sets nothing"),
-                    (results["STREAM_LEFT"], "stream chat lines start on the left (after its font is applied)"),
-                    (results["MEDIA_ASKED"] > 20 and not results["MEDIA_MISSING"],
-                     "every texture and font OnAir asks for is in its folder"),
-                    (results["PET_OK"], "a stranger's pet: its tooltip reads its owner's alias, not the pet's or owner's name"),
-                    (results["REVIEW_OK"], "late guild names, places, possessives and notes reach text on screen; login roster, joined community, chat after going live"),
-                    (results["PERF_OK"], "work stays small: lists read at most every few seconds, each new plate once, a chat line once"),
-                    (results["NOTES_OK"], "friend and guild notes are emptied while live (whole label only), back after"),
-                    (results["AUDIT_OK"], "audit fixes: strangers by realm, cut names, saved data, secret labels, whispers; text boxes untouched"),
-                    (results["CAST_OK"], "cast targets: alias when readable or the mob targets you, hidden otherwise (pooled plates too)"),
-                    (results["TAG_OK"], "a friend's BattleTag without its number is masked (EllesmereUI friends tooltip)"),
-                    (results["LATE_OK"], "names learned late reach text already on screen (guild message)"),
-                    (results["ALLY_OK"], "recent allies (friends window, Recent tab) are masked"),
-                    (results["CHECK_OK"], "/onair check finds a real name left on screen (and skips exempt text)"),
-                    (results["LFG_OK"], "group finder members learned; unnamed addon tooltips scrubbed"),
-                    (results["UNDO_OK"], "text from before live gets masked, re-masked on reshuffle, put back after (no reload)"),
-                    (results["SKIN_SWITCH"], "skins switch live: console, Deck and panels in each"),
-                ]
-                for ok, what in checks:
-                    print(f"  {'ok  ' if ok else 'FAIL'} {what}")
-                    failures += 0 if ok else 1
-        except Exception as e:  # noqa: BLE001
-            print(label, "ERROR:", e)
-            failures += 1
-    for label, toc in (("Retail", 120100), ("Forever", 16001)):
-        try:
-            print(label, "/ logins")
-            for ok, what in blank_checks(toc):
+    try:
+        results = run(toc, look)
+        print(label)
+        for k, v in results.items():
+            print(f"  {k}: {v!r}")
+        motd_ok = results["GUILD_MOTD_OK"]
+        print(f"  {'ok  ' if motd_ok else 'FAIL'} the guild's message of the day: hidden everywhere the game shows it, a switch of its own " + str(results["GUILD_MOTD_DBG"]))
+        failures += 0 if motd_ok else 1
+        safe_ok = results["GUILD_MOTD_SAFE_OK"]
+        print(f"  {'ok  ' if safe_ok else 'FAIL'} the message of the day where the game keeps it from addons: never asked for there, still hidden " + str(results["GUILD_MOTD_SAFE_DBG"]))
+        failures += 0 if safe_ok else 1
+        for key, what in (("WHISPER", "whispers while live reach the real player: R, /r, a click, a whisper tab; the box shows the alias"),
+                          ("QUIET", "every pet name switch goes off and comes back; an error in a clock is told once")):
+            print(f"  {'ok  ' if results[key + '_OK'] else 'FAIL'} {what} " + str(results[key + "_DBG"]))
+            failures += 0 if results[key + "_OK"] else 1
+        whole_ok = results["GUILD_WHOLE_OK"]
+        print(f"  {'ok  ' if whole_ok else 'FAIL'} a guild's name with its switch off stays whole, and isn't called a leak " + str(results["GUILD_WHOLE_DBG"]))
+        failures += 0 if whole_ok else 1
+        if label.startswith("Retail"):
+            checks = [
+                ("Bob" not in results["RESULT_TEXT"] and "Stranger" not in results["RESULT_TEXT"]
+                 and "|K" not in results["RESULT_TEXT"], "text hook scrubbed"),
+                (results["RESULT_BUTTON"] != "Carl", "button text scrubbed"),
+                (not results["RESULT_CHAT"].startswith("Bob") and "[Bob]" not in results["RESULT_CHAT"], "chat scrubbed"),
+                (results["RESULT_TELL"] == "Bob-Kazzak", "reply goes to the real player"),
+                (results["RESULT_MENU"] == "Bob/Kazzak", "menu points at the real player"),
+                ("Innkeeper" in results["STREAM_LINES"] and "Bob" not in results["STREAM_LINES"]
+                 and "secret plan" not in results["STREAM_LINES"] and "Cloth" in results["STREAM_LINES"],
+                 "stream chat: NPC talk and loot, names aliased, party chat left out"),
+                (all(k in results["MOMENTS"] for k in ("pull:", "kill:", "key:", "keyEnd:", "achievement:", "level:",
+                                                       "death:", "loot:", "mark:")) and "Grey Rock" not in results["MOMENTS"]
+                 and "Bob" not in results["MOMENTS"], "moments: every kind marked, grey loot skipped, names aliased"),
+                (results["CHAPTERS"].startswith("00:00 "), "chapters start at 00:00"),
+                (results["CHAPTER_NOTE_OK"], "chapters: a moment under 10 seconds after the one before is left out and named in a wrapping note, apart from the copied text " + str(results["CHAPTER_NOTE_DBG"])),
+                (results["SHIELD_HELD"] is True and results["SHIELD_FRIEND"] is not True, "stranger whisper held, friend's through"),
+                (results["SHIELD_DECLINED"] == 2, "stranger invite and duel declined"),
+                (results["SHIELD_REPLY"] == "Sniper-Kazzak", "auto-reply sent to the stranger"),
+                ("Stormwind" not in results["ZONE_TEXT"] and "Trade District" not in results["ZONE_TEXT"], "zone names hidden"),
+                (results["HELD_BEFORE_END"] == 1 and results["HELD_AFTER_END"] == 0, "held whispers shown after the broadcast"),
+                ("Bob" not in results["PREVIEW_TEXT"], "preview masks names"),
+                (results["NPC_GENERIC"] == "Enemy" and results["NPC_AFTER_RESET"] == "Enemy", "NPC generic label sticks"),
+                (results["NPC_BOSS"] == "Boss", "bosses read Boss"),
+                (results["NPC_HIDDEN_ALPHA"] == 0 and results["NPC_CVAR"] == "0", "NPC names hidden (plates and overhead)"),
+                (results["DECK_UI_HIDDEN"] and results["DECK_STAYS"], "Deck stays with the UI hidden"),
+                (results["LAYOUT_ON"], "edit layout runs"),
+                (results["SNAP_CENTER"], "snaps to the center line"),
+                (results["SNAP_GRID"], "snaps an edge to a grid line"),
+                (results["SNAP_FREE"], "off the lines: 4 px steps"),
+                (results["DONE_OK"], "Done leaves edit layout (also during a preview)"),
+                (results["SNAP_RIGHT_CENTER"], "a right side snaps onto the center line"),
+                (results["SNAP_PIECE"], "a middle snaps onto another piece's side"),
+                (results["SNAP_SHIFT"], "Shift drops freely"),
+                (results["LAYOUT_ANIM"], "edit layout animates in and out"),
+                (results["ORBIT_CLICKS"], "orbit: left / right / again / middle on the Deck"),
+                (results["ORBIT_STOPS"], "orbit stops on movement and the mouse (when set)"),
+                (results["FIRST_EDIT"], "the first edit layout stays on (snaps, locks the Deck)"),
+                (results["PANELS_OPENED"] == 5 and results["PANEL_CLOSES"], "Deck quick panels open on hover (5) and close"),
+                (results["LOCK_OK"], "Lock positions stops dragging"),
+                (results["SNAP_MODES"], "snapping modes: Guides skips the grid, Free skips all"),
+                (results["LIVE_DRAG"], "Deck sticks to a guide while dragged; its buttons are locked"),
+                (results["METER_SWEEP"], "meter rows named before going live get masked, and restored after"),
+                (results["LEARNED_GUARD"], "any frame that showed a name hides it while it's secret (other addons' raid frames)"),
+                (results["EUI_RAID_NAMES"], "EllesmereUI raid frames: a secret name slot is hidden from its first text, health stays " + str(results["EUI_RAID_DBG"])),
+                (results["LFG_SECRET_OK"], "a group finder listing with a secret member count reads without an error (Mythic+ key)"),
+                (results["CLUB_SECRET_OK"], "a community list the game keeps secret (combat) reads as nothing, without an error"),
+                (results["EUI_INTERRUPT_OK"], "EllesmereUI nameplate kick: a secret interrupter reads only 'Interrupted', a readable one its alias " + str(results["EUI_INTERRUPT_DBG"])),
+                (results["MINIMAP_OK"], "Shield hides the minimap as a frame (its blips too), shows it after only if it was shown " + str(results["MINIMAP_DBG"])),
+                (results["CAMERA_ZOOM_OK"], "zoom speed is yours: kept across presets, on with the camera off, gone after Back to game defaults; another setting turns the camera on " + str(results["CAMERA_ZOOM_DBG"])),
+                (results["METER_ALIAS_OK"], "meter rows in combat: your row and remembered players read as their alias"),
+                (results["GUILD_WINDOW_OK"], "the guild window's messages: a switch of their own, apart from the names " + str(results["GUILD_WINDOW_DBG"])),
+                (results["FIXED_ALONE_OK"], "fixed aliases with every group off: one friend and one player masked, nobody else; the page says what to type " + str(results["FIXED_ALONE_DBG"])),
+                (results["EUI_METER_LIST_OK"], "EllesmereUI meter rows from its own row list: names masked in combat whatever the layout, your row and a remembered player as their alias " + str(results["EUI_METER_LIST_DBG"])),
+                (results["OVERHEAD_OK"], "names above heads: name-only plates while live, off in instances, your settings back after"),
+                (results["BLANK_PAGE_OK"], "blank name font: the Hide page says where it stands; switching it in a session sets nothing"),
+                (results["STREAM_LEFT"], "stream chat lines start on the left (after its font is applied)"),
+                (results["MEDIA_ASKED"] > 20 and not results["MEDIA_MISSING"],
+                 "every texture and font OnAir asks for is in its folder"),
+                (results["PET_OK"], "a stranger's pet: its tooltip reads its owner's alias, not the pet's or owner's name"),
+                (results["REVIEW_OK"], "late guild names, places, possessives and notes reach text on screen; login roster, joined community, chat after going live"),
+                (results["PERF_OK"], "work stays small: lists read at most every few seconds, each new plate once, a chat line once"),
+                (results["NOTES_OK"], "friend and guild notes are emptied while live (whole label only), back after"),
+                (results["AUDIT_OK"], "audit fixes: strangers by realm, cut names, saved data, secret labels, whispers; text boxes untouched"),
+                (results["CAST_OK"], "cast targets: alias when readable or the mob targets you, hidden otherwise (pooled plates too)"),
+                (results["TAG_OK"], "a friend's BattleTag without its number is masked (EllesmereUI friends tooltip)"),
+                (results["LATE_OK"], "names learned late reach text already on screen (guild message)"),
+                (results["ALLY_OK"], "recent allies (friends window, Recent tab) are masked"),
+                (results["CHECK_OK"], "/onair check finds a real name left on screen (and skips exempt text)"),
+                (results["LFG_OK"], "group finder members learned; unnamed addon tooltips scrubbed"),
+                (results["UNDO_OK"], "text from before live gets masked, re-masked on reshuffle, put back after (no reload)"),
+                (results["SKIN_SWITCH"], "skins switch live: console, Deck and panels in each"),
+            ]
+            for ok, what in checks:
                 print(f"  {'ok  ' if ok else 'FAIL'} {what}")
                 failures += 0 if ok else 1
-        except Exception as e:  # noqa: BLE001
-            print(label, "logins ERROR:", e)
-            failures += 1
-    print("ui smoke:", "clean" if failures == 0 else f"{failures} failure(s)")
-    sys.exit(1 if failures else 0)
+    except Exception as e:  # noqa: BLE001
+        print(label, "ERROR:", e)
+        failures += 1
+    return failures
+
+
+def check_logins(label, toc, _):
+    failures = 0
+    try:
+        print(label, "/ logins")
+        for ok, what in blank_checks(toc):
+            print(f"  {'ok  ' if ok else 'FAIL'} {what}")
+            failures += 0 if ok else 1
+    except Exception as e:  # noqa: BLE001
+        print(label, "logins ERROR:", e)
+        failures += 1
+    return failures
+
+
+def captured(task):
+    fn, args = task
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        failures = fn(*args)
+    return out.getvalue(), failures
+
+
+if __name__ == "__main__":
+    # Each run is a game of its own, so they go side by side. A label ("Forever") runs only that one.
+    only = sys.argv[1:]
+    tasks = [(check_look, look) for look in LOOKS if not only or look[0] in only]
+    tasks += [(check_logins, (label, toc, None)) for label, toc in (("Retail", 120100), ("Forever", 16001)) if not only]
+    if not tasks:
+        sys.exit("no such run: " + ", ".join(only))
+    total = 0
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(5, len(tasks))) as pool:
+        for text, failures in pool.map(captured, tasks):
+            sys.stdout.write(text)
+            total += failures
+    print("ui smoke:", "clean" if total == 0 else f"{total} failure(s)")
+    sys.exit(1 if total else 0)

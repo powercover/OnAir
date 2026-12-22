@@ -1,8 +1,8 @@
-## Interface: 120100, 120105, 120107, 16001
+## Interface: 120105, 120107, 120200, 16001, 16002
 ## Title: |cffffffffOn|r|cffff3b30Air|r
 ## Notes: Streamer & recording mode. Swaps every player name in your UI for an alias you choose: chat, nameplates, frames, meters, friends, guild, group finder.
 ## Author: powercover
-## Version: 1.0.4
+## Version: 1.0.5
 ## X-License: All Rights Reserved
 ## X-Curse-Project-ID: 1776602
 ## X-Wago-ID: qGYB4vNg

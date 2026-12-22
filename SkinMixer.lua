@@ -114,13 +114,8 @@ local function Header(face, api, onRefresh)
 
     local clock = Display(bar, 150, 32, 18, C.red)
     clock:SetPoint("RIGHT", layout, "LEFT", -18, 0)
-    local acc = 0
-    bar:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            clock.text:SetText(api.Clock())
-        end
+    Kit.Every(bar, 0.25, function()
+        clock.text:SetText(api.Clock())
     end)
 
     onRefresh(function()
@@ -206,14 +201,7 @@ local function Meters(face, api, onRefresh)
             s.led:SetColorTexture(unpack(color))
         end
     end
-    local acc = 0
-    strip:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.5 then
-            acc = 0
-            Paint()
-        end
-    end)
+    Kit.Every(strip, 0.5, Paint)
     onRefresh(Paint)
 end
 
@@ -470,7 +458,7 @@ function skin.Slider(parent, spec, width)
     slot:SetScript("OnMouseDown", function(self)
         if enabled then
             FromCursor()
-            self:SetScript("OnUpdate", FromCursor)
+            self:SetScript("OnUpdate", Utils.Guard("slider", FromCursor))
         end
     end)
     slot:SetScript("OnMouseUp", function(self)
@@ -688,13 +676,8 @@ function skin.Live(parent, width, api, onRefresh)
         bar:SetPoint("BOTTOMLEFT", clock, "BOTTOMRIGHT", 18 + (i - 1) * 11, 0)
         bars[i] = bar
     end
-    local acc = 0
-    holder:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            clock.text:SetText(OA.live and api.FormatTime(OA.Moments.Elapsed()) or "00:00:00")
-        end
+    Kit.Every(holder, 0.25, function()
+        clock.text:SetText(OA.live and api.FormatTime(OA.Moments.Elapsed()) or "00:00:00")
     end)
     onRefresh(function()
         local state = api.State()

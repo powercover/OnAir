@@ -82,13 +82,8 @@ local function Header(face, api, onRefresh)
     tallyTime:SetPoint("RIGHT", -12, 0)
     tally:SetScript("OnClick", function() OA.Toggle() end)
     Kit.Tooltip(tally, L["Go live / end"], L["Click to go live or end the broadcast."])
-    local acc = 0
-    tally:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            tallyTime:SetText(api.Clock())
-        end
+    Kit.Every(tally, 0.25, function()
+        tallyTime:SetText(api.Clock())
     end)
 
     local close = Kit.IconButton(header, "Close", 30, nil, nil, api.Close)
@@ -255,14 +250,7 @@ local function Status(face, api, onRefresh)
             s.dot:SetVertexColor(unpack(color))
         end
     end
-    local acc = 0
-    strip:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.5 then
-            acc = 0
-            Paint()
-        end
-    end)
+    Kit.Every(strip, 0.5, Paint)
     onRefresh(Paint)
 end
 
@@ -556,14 +544,9 @@ function skin.Live(parent, width, api, onRefresh)
     timer:SetPoint("LEFT", go, "RIGHT", 24, 8)
     local timerSub = Kit.Text(holder, 11, C.muted)
     timerSub:SetPoint("TOPLEFT", timer, "BOTTOMLEFT", 0, -4)
-    local acc = 0
-    holder:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            if OA.live then
-                timer:SetText(api.FormatTime(OA.Moments.Elapsed()))
-            end
+    Kit.Every(holder, 0.25, function()
+        if OA.live then
+            timer:SetText(api.FormatTime(OA.Moments.Elapsed()))
         end
     end)
     onRefresh(function()

@@ -1,5 +1,17 @@
 # OnAir
 
+## 1.0.5
+
+- Ready for Retail 12.1.7 and 12.2.0 (PTR), and for WoW Forever 1.60.1 and 1.60.2 (PTR).
+- Fixed whispers while live: a reply (R, /r, Tab), a click on a name in chat and a whisper tab went to
+  the alias, so nobody got them. They now reach the real player, and the chat box still shows only the
+  alias.
+- "Chat" on with "Interface text" off: the chat box's "Tell ..." line now reads the alias too.
+- Off the air, the right-click menu in chat no longer mixes up a real player with somebody whose alias
+  was the same word.
+- Pet names above heads: OnAir now finds name switches that a new game version adds.
+- An error in a clock or an animation is reported once, never over and over.
+
 ## 1.0.4
 
 - Fixed "Interface action failed because of an AddOn" (in BugSack: "AddOn 'OnAir' tried to call the

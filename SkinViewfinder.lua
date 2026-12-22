@@ -203,7 +203,6 @@ local function TopBar(face, api, onRefresh, corners)
     info:SetPoint("RIGHT", preview, "LEFT", -16, 0)
     info:SetJustifyH("CENTER")
 
-    local acc = 0
     local function Tick()
         clock:SetText(api.Clock())
         local parts = {}
@@ -214,13 +213,7 @@ local function TopBar(face, api, onRefresh, corners)
         end
         info:SetText(table.concat(parts, "  \194\183  "):upper())
     end
-    bar:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.5 then
-            acc = 0
-            Tick()
-        end
-    end)
+    Kit.Every(bar, 0.5, Tick)
     onRefresh(function()
         local state = api.State()
         local color = state == "live" and C.red or (state == "preview" and C.amber or C.tally)
@@ -380,14 +373,7 @@ local function InfoLine(face, api, onRefresh)
             s.dot:SetVertexColor(unpack(color))
         end
     end
-    local acc = 0
-    line:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.5 then
-            acc = 0
-            Paint()
-        end
-    end)
+    Kit.Every(line, 0.5, Paint)
     onRefresh(Paint)
 end
 
@@ -656,7 +642,7 @@ function skin.Slider(parent, spec, width)
     scale:SetScript("OnMouseDown", function(self)
         if enabled then
             FromCursor()
-            self:SetScript("OnUpdate", FromCursor)
+            self:SetScript("OnUpdate", Utils.Guard("slider", FromCursor))
         end
     end)
     scale:SetScript("OnMouseUp", function(self)
@@ -854,13 +840,8 @@ function skin.Live(parent, width, api, onRefresh)
     go:SetPoint("TOPRIGHT", -20, -20)
     local preview = skin.Button(holder, { text = L["Preview"], width = 190, click = function() OA.TogglePreview() end })
     preview:SetPoint("TOPRIGHT", go, "BOTTOMRIGHT", 0, -8)
-    local acc = 0
-    holder:SetScript("OnUpdate", function(_, elapsed)
-        acc = acc + elapsed
-        if acc >= 0.25 then
-            acc = 0
-            clock:SetText(OA.live and api.FormatTime(OA.Moments.Elapsed()) or "00:00:00")
-        end
+    Kit.Every(holder, 0.25, function()
+        clock:SetText(OA.live and api.FormatTime(OA.Moments.Elapsed()) or "00:00:00")
     end)
     onRefresh(function()
         local state = api.State()
